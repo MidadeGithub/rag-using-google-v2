@@ -47,7 +47,7 @@ interface ChatScreenProps {
     onUpload: (file: File) => void;
     onAddSample: (sample: SampleFile) => Promise<void>;
     onDeleteStore: () => void;
-    uploadingDocs: Record<string, { progress: number, message: string }>;
+    uploadingDocs: Record<string, { progress: number, message: string, indeterminate?: boolean }>;
     isLoadingStore?: boolean;
 }
 
@@ -59,6 +59,24 @@ const SAMPLE_FILES: SampleFile[] = [
     { name: 'Gradient Descent.png', url: 'https://upload.wikimedia.org/wikipedia/commons/7/79/Gradient_descent.png', type: 'diagram' },
     { name: 'Confusion Matrix.png', url: 'https://upload.wikimedia.org/wikipedia/commons/a/a1/ConfusionMatrixRedBlue.png', type: 'diagram' }
 ];
+
+const ProgressBar: React.FC<{ progress: number; indeterminate?: boolean; track?: string }> = ({ progress, indeterminate, track = 'bg-slate-200' }) => (
+    <div className={`relative h-1.5 w-full ${track} rounded-full overflow-hidden`}>
+        {indeterminate ? (
+            <motion.div
+                className="absolute top-0 h-full w-1/3 bg-google-blue rounded-full"
+                animate={{ left: ['-35%', '100%'] }}
+                transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut' }}
+            />
+        ) : (
+            <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${Math.max(0, Math.min(100, Math.round(progress)))}%` }}
+                className="h-full bg-google-blue rounded-full"
+            />
+        )}
+    </div>
+);
 
 const ChatScreen: React.FC<ChatScreenProps> = ({ 
     history, 
@@ -164,13 +182,13 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
-            const allowedTypes = ['.pdf', '.jpg', '.jpeg', '.png', '.txt', '.csv'];
+            const allowedTypes = ['.pdf', '.jpg', '.jpeg', '.png', '.md', '.markdown', '.txt'];
             const fileExtension = file.name.toLowerCase().slice(((file.name.lastIndexOf(".") - 1) >>> 0) + 2);
-            
+
             if (allowedTypes.includes(`.${fileExtension}`)) {
                 onUpload(file);
             } else {
-                alert("Only .pdf, .jpg, .png, .txt, and .csv files are supported.");
+                alert("Supported files: .pdf, .md, .markdown, .txt, .jpg, .png");
             }
         }
     };
@@ -221,7 +239,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                         type="file" 
                                         ref={fileInputRef} 
                                         onChange={handleFileChange} 
-                                        accept=".pdf,.jpg,.jpeg,.png,.txt,.csv"
+                                        accept=".pdf,.md,.markdown,.txt,.jpg,.jpeg,.png"
                                         className="hidden" 
                                     />
                                     <button 
@@ -254,16 +272,12 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                                         </div>
                                                         <div className="flex-1 min-w-0">
                                                             <div className="text-xs font-bold text-slate-700 truncate">{name}</div>
-                                                            <div className="text-[10px] text-google-blue font-medium">{status.message}</div>
+                                                            <div className="text-[10px] text-google-blue font-medium truncate">
+                                                                {status.message}{!status.indeterminate ? ` · ${Math.round(status.progress)}%` : ''}
+                                                            </div>
                                                         </div>
                                                     </div>
-                                                    <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
-                                                        <motion.div 
-                                                            initial={{ width: 0 }}
-                                                            animate={{ width: `${status.progress}%` }}
-                                                            className="h-full bg-google-blue"
-                                                        />
-                                                    </div>
+                                                    <ProgressBar progress={status.progress} indeterminate={status.indeterminate} />
                                                 </div>
                                             ))}
 
@@ -275,17 +289,13 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                                 >
                                                     <div className="flex items-center gap-3 overflow-hidden">
                                                         <div className="shrink-0">
-                                                            {(doc.displayName.match(/\.pdf$/i) || (doc.mimeType && doc.mimeType.includes('pdf'))) ? (
-                                                                <div className="p-1.5 bg-blue-50 rounded-lg">
-                                                                    <FileText className="w-3.5 h-3.5 text-google-blue" />
-                                                                </div>
-                                                            ) : (doc.displayName.match(/\.(txt|csv)$/i) || (doc.mimeType && (doc.mimeType.includes('text') || doc.mimeType.includes('csv')))) ? (
-                                                                <div className="p-1.5 bg-slate-50 rounded-lg">
-                                                                    <FileText className="w-3.5 h-3.5 text-slate-500" />
-                                                                </div>
-                                                            ) : (
+                                                            {(doc.displayName.match(/\.(jpe?g|png|gif|webp)$/i) || (doc.mimeType && doc.mimeType.startsWith('image/'))) ? (
                                                                 <div className="p-1.5 bg-red-50 rounded-lg">
                                                                     <FileImage className="w-3.5 h-3.5 text-google-red" />
+                                                                </div>
+                                                            ) : (
+                                                                <div className="p-1.5 bg-blue-50 rounded-lg">
+                                                                    <FileText className="w-3.5 h-3.5 text-google-blue" />
                                                                 </div>
                                                             )}
                                                         </div>
@@ -313,13 +323,19 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                             Sample Collection
                                         </h4>
                                         <p className="text-[11px] text-slate-500/80 mb-4 leading-relaxed font-medium">
-                                            Don't have files? Add curated research papers & diagrams or sample text to test reasoning.
+                                            Don't have files? Add curated research papers & diagrams to test reasoning.
                                         </p>
-                                        <Button 
+                                        <Button
                                             variant="secondary"
                                             className="w-full h-10 bg-gradient-to-r from-[#1a73e8] to-[#4285f4] text-white text-xs font-bold rounded-xl border-none shadow-sm hover:shadow-md transition-all active:scale-[0.98]"
-                                            onClick={() => {
-                                                SAMPLE_FILES.forEach(s => onAddSample(s));
+                                            onClick={async () => {
+                                                for (const s of SAMPLE_FILES) {
+                                                    try {
+                                                        await onAddSample(s);
+                                                    } catch (err) {
+                                                        console.error(`Sample ${s.name} failed:`, err);
+                                                    }
+                                                }
                                             }}
                                             disabled={isUploading}
                                         >
@@ -422,7 +438,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                 {documents.length === 0 ? (
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full max-w-2xl px-4 mt-4">
                                         {[
-                                            { step: "01", title: "Upload Knowledge", desc: "Add Research PDFs, text files (TXT/CSV), or technical diagrams (JPG/PNG)." },
+                                            { step: "01", title: "Upload Knowledge", desc: "Add Research PDFs or technical diagrams (JPG/PNG)." },
                                             { step: "02", title: "Index Store", desc: "Files are automatically processed by Gemini's neural workspace." },
                                             { step: "03", title: "Query Library", desc: "Ask questions that require cross-document reasoning." },
                                             { step: "04", title: "Get Insights", desc: "Receive detailed answers with multimodal context." }
@@ -758,17 +774,13 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                                         <div className="space-y-3 pt-2">
                                             {uploadingList.slice(0, 2).map(([name, status]) => (
                                                 <div key={name} className="space-y-1">
-                                                    <div className="flex justify-between text-[10px] font-bold text-slate-500">
-                                                        <span className="truncate max-w-[150px]">{name}</span>
-                                                        <span className="text-google-blue">{status.progress}%</span>
+                                                    <div className="flex justify-between gap-2 text-[10px] font-bold text-slate-500">
+                                                        <span className="truncate max-w-[120px] shrink-0">{name}</span>
+                                                        <span className="text-google-blue truncate text-right">
+                                                            {status.indeterminate ? status.message : `${Math.round(status.progress)}%`}
+                                                        </span>
                                                     </div>
-                                                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                                                        <motion.div 
-                                                            initial={{ width: 0 }}
-                                                            animate={{ width: `${status.progress}%` }}
-                                                            className="h-full bg-google-blue"
-                                                        />
-                                                    </div>
+                                                    <ProgressBar progress={status.progress} indeterminate={status.indeterminate} track="bg-slate-100" />
                                                 </div>
                                             ))}
                                             {uploadingList.length > 2 && (

@@ -26,7 +26,7 @@ const App: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     
     // Progress states
-    const [uploadingDocs, setUploadingDocs] = useState<Record<string, { progress: number, message: string }>>({});
+    const [uploadingDocs, setUploadingDocs] = useState<Record<string, { progress: number, message: string, indeterminate?: boolean }>>({});
 
     const checkApiKey = useCallback(async () => {
         // First check if it's already in the environment (injected as a secret)
@@ -133,18 +133,18 @@ const App: React.FC = () => {
         
         setUploadingDocs(prev => ({
             ...prev,
-            [file.name]: { progress: 0, message: "Starting upload..." }
+            [file.name]: { progress: 0, message: "Starting upload...", indeterminate: true }
         }));
 
         try {
             await geminiService.uploadFile(
-                activeStore.name, 
-                file, 
-                file.name, 
-                (progress, message) => {
+                activeStore.name,
+                file,
+                file.name,
+                (progress, message, indeterminate) => {
                     setUploadingDocs(prev => ({
                         ...prev,
-                        [file.name]: { progress, message }
+                        [file.name]: { progress, message, indeterminate }
                     }));
                 }
             );
@@ -165,7 +165,7 @@ const App: React.FC = () => {
         
         setUploadingDocs(prev => ({
             ...prev,
-            [sample.name]: { progress: 0, message: "Initializing sample..." }
+            [sample.name]: { progress: 0, message: "Initializing sample...", indeterminate: true }
         }));
 
         try {
@@ -173,10 +173,10 @@ const App: React.FC = () => {
                 activeStore.name,
                 sample.url,
                 sample.name,
-                (progress, message) => {
+                (progress, message, indeterminate) => {
                     setUploadingDocs(prev => ({
                         ...prev,
-                        [sample.name]: { progress, message }
+                        [sample.name]: { progress, message, indeterminate }
                     }));
                 }
             );

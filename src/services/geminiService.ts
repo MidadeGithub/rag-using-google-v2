@@ -56,7 +56,9 @@ export async function createFileSearchStore(displayName: string = 'Multimodal Ca
     try {
         const fileSearchStore = await ai.fileSearchStores.create({
             config: {
-                displayName: displayName
+                displayName: displayName,
+                // Multimodal embeddings so the store can index images as well as text.
+                embeddingModel: 'models/gemini-embedding-2',
             },
         });
 
@@ -120,87 +122,154 @@ export async function listFileSearchStores(): Promise<FileSearchStore[]> {
     }
 }
 
-export async function uploadFile(storeName: string, file: File | Blob, displayName: string, onProgress?: (progress: number, msg: string) => void): Promise<void> {
-    if (!ai) initialize();
-    if (!ai) throw new Error("Gemini AI not initialized");
-    
-    try {
-        console.log(`Starting upload to store: ${storeName}, file: ${displayName}, type: ${file instanceof File ? file.type : (file instanceof Blob ? file.type : 'Unknown')}`);
-        onProgress?.(10, "Initiating secure transfer...");
-        
-        // Ensure it's a File object, as Blobs might cause 500 errors if the SDK expects a filename
-        let uploadableFile = file;
-        let mimeType = file.type;
-        
-        // Ensure proper mime type if missing
-        if (!mimeType) {
-            const ext = displayName.split('.').pop()?.toLowerCase();
-            if (ext === 'pdf') mimeType = 'application/pdf';
-            else if (ext === 'txt') mimeType = 'text/plain';
-            else if (ext === 'csv') mimeType = 'text/csv';
-            else mimeType = 'application/octet-stream';
-        }
+export type ProgressFn = (progress: number, msg: string, indeterminate?: boolean) => void;
 
-        if (typeof window !== 'undefined' && typeof window.File !== 'undefined' && !(file instanceof window.File)) {
-            uploadableFile = new window.File([file], displayName || 'upload', { type: mimeType });
-        }
+function inferMimeType(file: File | Blob, displayName: string): string {
+    if (file.type) return file.type;
+    const ext = displayName.split('.').pop()?.toLowerCase();
+    if (ext === 'pdf') return 'application/pdf';
+    if (ext === 'md' || ext === 'markdown') return 'text/markdown';
+    if (ext === 'txt') return 'text/plain';
+    if (ext === 'csv') return 'text/csv';
+    if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+    if (ext === 'png') return 'image/png';
+    return 'application/octet-stream';
+}
 
-        // Use a heartbeat to show activity while the SDK handles the upload
-        const heartbeat = setInterval(() => {
-            onProgress?.(15, "Uploading file to Gemini infrastructure... (large files may take a minute)");
-        }, 5000);
+function formatElapsed(ms: number): string {
+    const s = Math.floor(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}m ${rem}s`;
+}
 
-        let operation;
-        try {
-            operation = await ai.fileSearchStores.uploadToFileSearchStore({
-                file: uploadableFile,
-                fileSearchStoreName: storeName,
-                config: { displayName } // Note: we can't pass mimeType here in version 1.0 of the SDK
-            });
-        } catch (err: any) {
-            console.warn(`uploadToFileSearchStore failed (${err.message}). Attempting split upload fallback...`);
-            
-            // Fallback: upload file first, then import to store. This avoids the 500 bug for some mime types.
-            const uploadedFile = await ai.files.upload({
-                file: uploadableFile,
-                config: { displayName, mimeType: mimeType || 'text/plain' }
-            });
-            
-            operation = await ai.fileSearchStores.importFile({
-                fileSearchStoreName: storeName,
-                fileName: uploadedFile.name
-            });
-        } finally {
-            clearInterval(heartbeat);
-        }
+function uploadViaXhr(
+    storeName: string,
+    file: File | Blob,
+    displayName: string,
+    mimeType: string,
+    onProgress?: ProgressFn
+): Promise<any> {
+    return new Promise((resolve, reject) => {
+        const url = `/api/upload?storeName=${encodeURIComponent(storeName)}&displayName=${encodeURIComponent(displayName)}`;
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url);
+        xhr.setRequestHeader('Content-Type', mimeType);
+        // Allow up to 30 minutes for the network upload itself
+        xhr.timeout = 30 * 60 * 1000;
 
-        console.log("Upload operation created:", operation.name);
-        onProgress?.(40, "Handshaking complete. Starting neural indexing...");
-        
-        let pollCount = 0;
-        while (!operation.done) {
-            await delay(3000);
-            pollCount++;
-            operation = await ai.operations.get({ operation });
-            
-            // Artificial progress for processing phase (40% -> 95%)
-            const processingProgress = Math.min(40 + (pollCount * 5), 95);
-            onProgress?.(processingProgress, `Indexing knowledge... ${processingProgress}%`);
-            
-            console.log(`Operation status: ${operation.done ? 'DONE' : 'IN_PROGRESS'}`);
-        }
+        const totalMb = (file.size / 1024 / 1024).toFixed(1);
 
-        if (operation.error) {
-            console.error("Operation finished with error:", operation.error);
-            throw new Error(`Upload failed: ${operation.error.message}`);
-        }
-        
-        onProgress?.(100, "Processing complete!");
-        console.log("Upload and processing completed successfully.");
-    } catch (error: any) {
-        console.error("Error in uploadFile:", error);
-        throw error;
+        xhr.upload.onprogress = (e) => {
+            if (!e.lengthComputable) {
+                onProgress?.(0, `Uploading ${totalMb} MB...`, true);
+                return;
+            }
+            // Real progress: actual bytes sent to our server (0..100%).
+            const pct = Math.round((e.loaded / e.total) * 100);
+            const loadedMb = (e.loaded / 1024 / 1024).toFixed(1);
+            onProgress?.(pct, `Uploading ${loadedMb} / ${totalMb} MB...`);
+        };
+
+        xhr.upload.onload = () => {
+            // Network bytes done; server is now forwarding to Gemini (no progress signal here).
+            onProgress?.(0, "Upload received — forwarding to Gemini...", true);
+        };
+
+        xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                    const data = JSON.parse(xhr.responseText);
+                    resolve(data.operation);
+                } catch (e) {
+                    reject(new Error(`Invalid server response: ${xhr.responseText.slice(0, 200)}`));
+                }
+                return;
+            }
+            let msg = `Upload failed with HTTP ${xhr.status}`;
+            try {
+                const parsed = JSON.parse(xhr.responseText);
+                if (parsed.error) msg = parsed.error;
+            } catch { /* ignore */ }
+            reject(new Error(msg));
+        };
+
+        xhr.onerror = () => reject(new Error("Network error during upload"));
+        xhr.ontimeout = () => reject(new Error("Upload timed out (>30 min). Try a smaller file or a faster connection."));
+
+        xhr.send(file);
+    });
+}
+
+export async function uploadFile(storeName: string, file: File | Blob, displayName: string, onProgress?: ProgressFn): Promise<void> {
+    const mimeType = inferMimeType(file, displayName);
+    if (file.size > 100 * 1024 * 1024) {
+        throw new Error(`"${displayName}" is ${(file.size / 1024 / 1024).toFixed(0)} MB. Gemini File Search allows max 100 MB per document — split the file first.`);
     }
+    console.log(`Starting upload: ${displayName} (${(file.size / 1024 / 1024).toFixed(1)} MB, ${mimeType}) -> ${storeName}`);
+
+    onProgress?.(0, "Starting upload...", true);
+
+    // Phase 1: stream file to backend (real % progress); backend then forwards to Gemini and starts the import.
+    let operation: any = await uploadViaXhr(storeName, file, displayName, mimeType, onProgress);
+    if (!operation?.name) {
+        throw new Error("Server did not return an operation");
+    }
+    console.log("Operation started:", operation.name);
+
+    // Phase 2: poll the import operation. Gemini does not report indexing progress for File Search
+    // imports, so instead of faking a percentage we show elapsed time with an indeterminate bar.
+    const indexStart = Date.now();
+    onProgress?.(0, "Indexing — 0s elapsed", true);
+
+    let pollDelay = 3000;
+    const maxPollDelay = 30000;
+    let consecutivePollErrors = 0;
+
+    while (!operation.done) {
+        await delay(pollDelay);
+
+        let res: Response;
+        try {
+            res = await fetch(`/api/operations/get?name=${encodeURIComponent(operation.name)}`);
+        } catch (e) {
+            res = undefined as any;
+        }
+        if (!res || !res.ok) {
+            consecutivePollErrors++;
+            if (consecutivePollErrors >= 6) {
+                const text = res ? await res.text() : "network error";
+                throw new Error(`Failed to poll operation after ${consecutivePollErrors} tries: ${text.slice(0, 200)}`);
+            }
+            pollDelay = Math.min(Math.round(pollDelay * 1.6), maxPollDelay);
+            onProgress?.(0, `Indexing — ${formatElapsed(Date.now() - indexStart)} elapsed (reconnecting…)`, true);
+            continue;
+        }
+        consecutivePollErrors = 0;
+        operation = await res.json();
+
+        // If Gemini ever does surface a real percentage, use it; otherwise show elapsed time.
+        const meta = operation.metadata || {};
+        const realPct = meta.progressPercent ?? meta.progress_percent;
+        const elapsed = formatElapsed(Date.now() - indexStart);
+        if (typeof realPct === 'number') {
+            onProgress?.(realPct, `Indexing ${realPct}% — ${elapsed} elapsed`, false);
+        } else {
+            onProgress?.(0, `Indexing — ${elapsed} elapsed`, true);
+        }
+
+        // Exponential backoff so we don't hammer the API for hours on a huge document
+        pollDelay = Math.min(Math.round(pollDelay * 1.4), maxPollDelay);
+    }
+
+    if (operation.error) {
+        console.error("Operation finished with error:", operation.error);
+        throw new Error(`Indexing failed: ${operation.error.message}`);
+    }
+
+    onProgress?.(100, `Done — indexed in ${formatElapsed(Date.now() - indexStart)}`, false);
+    console.log("Upload and processing completed.");
 }
 
 export async function listDocuments(storeName: string): Promise<Document[]> {
@@ -390,8 +459,8 @@ export async function generateSpeechUrl(text: string): Promise<string> {
     return URL.createObjectURL(blob);
 }
 
-export async function uploadFromUrl(storeName: string, url: string, fileName: string, onProgress?: (progress: number, msg: string) => void): Promise<void> {
-    onProgress?.(5, "Fetching sample file...");
+export async function uploadFromUrl(storeName: string, url: string, fileName: string, onProgress?: ProgressFn): Promise<void> {
+    onProgress?.(0, "Fetching sample file...", true);
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Failed to fetch file from ${url}`);
     const blob = await response.blob();
