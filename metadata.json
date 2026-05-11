@@ -1,0 +1,6 @@
+{
+  "name": "Gemini Neural Library Manager",
+  "description": "A polished, technical multimodal library manager using Gemini File Search. Index research papers, diagrams, and reports to chat with your knowledge base using the power of gemini-3.1-flash-lite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
